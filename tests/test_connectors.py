@@ -8,6 +8,8 @@ from typing import Any, Dict, List, Mapping, Sequence
 import urllib.request
 import xml.etree.ElementTree as ET
 
+import pytest
+
 from bitmagnet_connector import (
     BITMAGNET_VIABILITY_TAG_MAP,
     LEGACY_VIABILITY_TAG_REPAIR_MAP,
@@ -355,6 +357,82 @@ def test_bitmagnet_evaluate_batch_groups_tags_and_prunes_malware() -> None:
     assert "armiger-movie" in tag_mut["variables"]["tagNames"]
     assert "armiger-lang-english" in tag_mut["variables"]["tagNames"]
     assert "armiger-viability-alive-viable" in tag_mut["variables"]["tagNames"]
+
+
+class DeadTierClassifier(SyntheticArmigerClassifier):
+    """Reports zero-seeder swarms with a chosen dead tier name."""
+
+    def __init__(self, dead_tier: str) -> None:
+        self.dead_tier = dead_tier
+
+    def classify_batch(self, rows: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
+        out = super().classify_batch(rows)
+        for pred in out:
+            if pred["swarm_viability"]["viability_tier"] == "dead":
+                pred["swarm_viability"]["viability_tier"] = self.dead_tier
+        return out
+
+
+# Current models emit "dead_known_zero"; "dead" comes from older model bundles.
+@pytest.mark.parametrize("dead_tier", ["dead_known_zero", "dead"])
+def test_bitmagnet_evaluate_batch_prunes_every_dead_tier(dead_tier: str) -> None:
+    connector = BitmagnetConnector(DeadTierClassifier(dead_tier), prune_dead_swarms=True)
+    items = [
+        {
+            "infoHash": "1111111111111111111111111111111111111111",
+            "name": "Sintel.2010.1080p.WEBM-OPEN",
+            "size": 4_200_000_000,
+            "seeders": 45,
+            "leechers": 4,
+            "files": [{"path": "Sintel.2010.1080p.mkv", "size": 4_200_000_000}],
+        },
+        {
+            "infoHash": "4444444444444444444444444444444444444444",
+            "name": "Caminandes.Llamigos.2016.1080p.WEBM-OPEN",
+            "size": 900_000_000,
+            "seeders": 0,
+            "leechers": 0,
+            "files": [{"path": "Caminandes.Llamigos.2016.1080p.mkv", "size": 900_000_000}],
+        },
+    ]
+
+    res = connector.evaluate_batch(items)
+    assert res["deleteInfoHashes"] == ["4444444444444444444444444444444444444444"]
+    dead_action = next(a for a in res["actions"] if a["infoHash"] == "4444444444444444444444444444444444444444")
+    assert dead_action["reason"] == "dead_swarm"
+    assert dead_action["viabilityTier"] == dead_tier
+
+
+@pytest.mark.parametrize("dead_tier", ["dead_known_zero", "dead"])
+def test_bitmagnet_torznab_filter_rejects_every_dead_tier(dead_tier: str) -> None:
+    connector = BitmagnetConnector(
+        DeadTierClassifier(dead_tier),
+        require_english_audio=False,
+        reject_dead_swarms=True,
+    )
+    feed = b"""<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:torznab="http://torznab.com/schemas/2015/feed">
+  <channel>
+    <item>
+      <title>Sintel.2010.1080p.BluRay.x264</title>
+      <size>4200000000</size>
+      <torznab:attr name="infohash" value="1111111111111111111111111111111111111111"/>
+      <torznab:attr name="seeders" value="25"/>
+      <torznab:attr name="peers" value="28"/>
+    </item>
+    <item>
+      <title>Spring.2019.1080p.WEB.x264</title>
+      <size>1100000000</size>
+      <torznab:attr name="infohash" value="5555555555555555555555555555555555555555"/>
+      <torznab:attr name="seeders" value="0"/>
+      <torznab:attr name="peers" value="0"/>
+    </item>
+  </channel>
+</rss>"""
+    filtered_xml, stats = connector.filter_torznab_xml(feed)
+    assert stats["admitted"] == 1
+    assert stats["blocked_reasons"].get("dead_swarm_blocked") == 1
+    assert b"Spring.2019" not in filtered_xml
 
 
 def test_bitmagnet_sync_once_fetches_files_and_skips_already_tagged() -> None:

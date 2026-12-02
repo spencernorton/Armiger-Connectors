@@ -167,6 +167,10 @@ BITMAGNET_VIABILITY_TAG_MAP: Dict[str, str] = {
     "unknown_cold": "armiger-viability-unknown-cold",
 }
 
+# Viability tiers that mean the swarm cannot complete a download. Current models
+# emit "dead_known_zero"; "dead" is kept for older model bundles.
+DEAD_VIABILITY_TIERS = frozenset({"dead", "dead_known_zero"})
+
 LEGACY_VIABILITY_TAG_REPAIR_MAP: Dict[str, str] = {
     "armiger-viability-dea-c24281f7": "armiger-viability-dead",
     "armiger-viability-deg-7c170f8b": "armiger-viability-degraded",
@@ -1260,7 +1264,7 @@ class BitmagnetConnector(ClassifierConnector):
             ih = pred["infohash"]
             is_unsafe = (not pred["csam_safe"]) or pred["disguised_executable"] or pred["junk"] == "junk"
             is_honeypot = bool(pred["honeypot_trap"])
-            is_dead = pred["viability_tier"] == "dead"
+            is_dead = pred["viability_tier"] in DEAD_VIABILITY_TIERS
 
             if self.prune_malware_and_honeypots and (is_unsafe or is_honeypot):
                 reason = (
@@ -1784,7 +1788,7 @@ class BitmagnetConnector(ClassifierConnector):
             return False, "honeypot_trap_blocked"
         if pred["junk"] == "junk" or not pred["mondrian_passed"]:
             return False, "mondrian_gate_blocked"
-        if self.reject_dead_swarms and pred["viability_tier"] == "dead":
+        if self.reject_dead_swarms and pred["viability_tier"] in DEAD_VIABILITY_TIERS:
             return False, "dead_swarm_blocked"
         if self.require_english_audio and pred["lang"] == "non_english":
             has_subs = pred["english_subs"] == "has_eng_subs"
